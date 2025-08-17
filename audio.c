@@ -45,12 +45,14 @@ struct wav_header {
 };
 
 int main() {
-
 	// file loading code
 	FILE *fp;
 
-	fp = fopen("C:\\Users\\Aaron\\Downloads\\AGENTS\ OF\ LOVE_MIX6_NOLIM_APR25.wav", "rb");
-	// fp = fopen("C:\\Users\\Aaron\\Desktop\\AARON_ERIKA_SAMPLES\\BAUERNFEST\\FULL.wav", "rb");
+	// 24bit example
+	// fp = fopen("C:\\Users\\Aaron\\Downloads\\AGENTS\ OF\ LOVE_MIX6_NOLIM_APR25.wav", "rb");
+	
+	// 16bit example
+	fp = fopen("C:\\Users\\Aaron\\Desktop\\AARON_ERIKA_SAMPLES\\BAUERNFEST\\FULL.wav", "rb");
 
 	char riff[4], wave[4];
 	u32 file_size;
@@ -95,8 +97,6 @@ int main() {
 	}
 
 
-	printf("audio_format: %d, n_channels: %d, sample_rate: %d\n", wh.audio_format, wh.n_channels, wh.sample_rate);
-
 
 	void* samples;
 	u32 num_samples;
@@ -104,15 +104,63 @@ int main() {
 	if (wh.bits_per_sample == 16) {
 		samples = malloc(wh.data_size);
 		num_samples = wh.data_size / sizeof(u16);
-	} else if (wh.bits_per_sample == 32) {
+		fread(samples, 1, wh.data_size, fp);
+	} else if (wh.bits_per_sample == 24) {
+		u8* raw_bytes = malloc(wh.data_size);
+		fread(raw_bytes, 1, wh.data_size, fp);
+
+		num_samples = wh.data_size / 3; // 3 bytes per sample
+		i32* samples_24 = malloc(num_samples * sizeof(i32));
+
+		for (u32 i = 0; i < 10; i++) {  // Debug first 10 samples
+			u32 byte_index = i * 3;
+			
+			// Print the raw bytes
+			printf("Sample %d raw bytes: 0x%02X 0x%02X 0x%02X\n", i,
+			       raw_bytes[byte_index], raw_bytes[byte_index + 1], raw_bytes[byte_index + 2]);
+			
+			i32 sample = (raw_bytes[byte_index]) |
+				     (raw_bytes[byte_index + 1] << 8) |
+				     (raw_bytes[byte_index + 2] << 16);
+			
+			printf("After OR: 0x%08X (%d)\n", sample, sample);
+			
+			if (sample & 0x800000) {
+			    printf("Sign bit set, extending...\n");
+			    sample |= 0xFF000000;
+			}
+			
+			printf("Final: 0x%08X (%d)\n", sample, sample);
+			printf("---\n");
+			
+			samples_24[i] = sample;
+		    }
+		    
+	    // Continue with the rest...
+	    for (u32 i = 10; i < num_samples; i++) {
+		u32 byte_index = i * 3;
+		i32 sample = (raw_bytes[byte_index]) |
+			     (raw_bytes[byte_index + 1] << 8) |
+			     (raw_bytes[byte_index + 2] << 16);
+		if (sample & 0x800000) {
+		    sample |= 0xFF000000;
+		}
+		samples_24[i] = sample;
+	    }
+		free(raw_bytes);
+		samples = samples_24;
+	}
+	else if (wh.bits_per_sample == 32) {
 		samples = malloc(wh.data_size);
 		num_samples = wh.data_size / sizeof(u32);
+		fread(samples, 1, wh.data_size, fp);
 	} else {
-		printf("problems %d", wh.bits_per_sample);
+		printf("Unsupported bitrate %d when trying to read wav file!", wh.bits_per_sample);
 	}
 
+	printf("audio_format: %d, n_channels: %d, sample_rate: %d, bitrate: %d, num_samples: %d\n", 
+			wh.audio_format, wh.n_channels, wh.sample_rate, wh.bits_per_sample, num_samples);
 
-	fread(samples, 1, wh.data_size, fp);
 
 
 	// audio playback code
@@ -135,11 +183,6 @@ int main() {
 	hr = deviceEnumerator->lpVtbl->GetDefaultAudioEndpoint(deviceEnumerator, eRender, eConsole, &audioDevice);
 	hr = audioDevice->lpVtbl->Activate(audioDevice, &IID_IAudioClient2, CLSCTX_ALL, NULL, (void**)&audioClient);
 
-	// this loads waveformat from windows client
-	// WAVEFORMATEX* systemFormat = NULL;
-	// hr = audioClient->lpVtbl->GetMixFormat(audioClient, &systemFormat);
-	// printf("System format: %d channels, %d Hz, %d bits\n", 
-	//        systemFormat->nChannels, systemFormat->nSamplesPerSec, systemFormat->wBitsPerSample);
 	
 	// this creates custom wave format based on the loaded wave file
 	WAVEFORMATEX wavFormat = {0};
@@ -165,6 +208,12 @@ int main() {
 	    return -1;
 	}
 
+	// this loads waveformat from windows client
+	WAVEFORMATEX* systemFormat = NULL;
+	hr = audioClient->lpVtbl->GetMixFormat(audioClient, &systemFormat);
+	printf("System format: %d channels, %d Hz, %d bits\n", 
+	       systemFormat->nChannels, systemFormat->nSamplesPerSec, systemFormat->wBitsPerSample);
+
 	hr = audioClient->lpVtbl->GetBufferSize(audioClient, &bufferFrameCount);
 	hr = audioClient->lpVtbl->GetService(audioClient, &IID_IAudioRenderClient, (void**)&renderClient);
 
@@ -181,19 +230,36 @@ int main() {
 			hr = renderClient->lpVtbl->GetBuffer(renderClient, numFramesAvailable, &pData);
 
 			if (wh.bits_per_sample == 16) {
-				u16* samples_16 = (u16*)samples;
 				u16* floatBuffer = (u16*)pData;
-				printf("16bit");
-				for (u32 frame = 0; frame < numFramesAvailable && samples_played < num_samples; frame++){
+				u16* samples_16 = (u16*)samples;
+				for (u32 frame = 0; frame < numFramesAvailable && samples_played + wavFormat.nChannels < num_samples; frame++){
 					for (int channel = 0; channel < wavFormat.nChannels; channel++) {
-						floatBuffer[frame * wavFormat.nChannels + channel] = samples_16[samples_played++];
+						floatBuffer[frame * wavFormat.nChannels + channel] = samples_16[samples_played + channel];
 					}
+					samples_played += wavFormat.nChannels;
 
 				}
+			} else if (wh.bits_per_sample == 24) {
+				u8* byteBuffer = (u8*)pData;
+				i32* samples_24 = (i32*)samples;
+
+				u32 byte_offset = 0;
+				for (u32 frame = 0; frame < numFramesAvailable && samples_played + wavFormat.nChannels < num_samples; frame++){
+					for (int channel = 0; channel < wavFormat.nChannels; channel++) {
+						i32 sample = samples_24[samples_played + channel];
+
+						byteBuffer[byte_offset] = (u8)(sample & 0xFF);
+						byteBuffer[byte_offset + 1] = (u8)((sample >> 8) & 0xFF);
+						byteBuffer[byte_offset + 2] = (u8)((sample >> 16) & 0xFF);
+
+						byte_offset += 3;
+					}
+					samples_played += wavFormat.nChannels;
+				}
+
 			} else if (wh.bits_per_sample == 32) {
 				u32* floatBuffer = (u32*)pData;
 				u32* samples_32 = (u32*)samples;
-				printf("32bit");
 				for (u32 frame = 0; frame < numFramesAvailable && samples_played < num_samples; frame++){
 					for (int channel = 0; channel < wavFormat.nChannels; channel++) {
 						floatBuffer[frame * wavFormat.nChannels + channel] = samples_32[samples_played++];
